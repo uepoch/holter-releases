@@ -3,6 +3,8 @@
 # secrets, which belong to the environment "nightly" of the main branch.
 name: Nightly
 on:
+  # The source's repository writes the name of its newest commit there.
+  push: { branches: [main], paths: [newest] }
   schedule: [{ cron: "7,22,37,52 * * * *" }]
   workflow_dispatch:
 permissions: {}
@@ -24,6 +26,7 @@ jobs:
         env:
           SOURCE_KEY: ${{ secrets.SOURCE_KEY }}
           GH_TOKEN: ${{ github.token }}
+          PUSHED: ${{ github.event_name == 'push' }}
           CLICKED: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           if [ -z "$SOURCE_KEY" ]; then echo "The builds aren't set up yet: run scripts/nightly_key.sh"; exit 0; fi
@@ -34,9 +37,10 @@ jobs:
           [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "Can't read the source"; exit 1; }
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           # Builds that are still going, or that GitHub dropped in the last three hours for lack of a machine.
-          # They aren't started again yet: every dropped one sends a mail.
+          # They aren't started again yet: every dropped one sends a mail. After a push, one that has its
+          # machine doesn't count, and the new build waits for it.
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=30&created=>$(date -u -d '-3 hours' +%FT%TZ)" --jq '.workflow_runs[].id' | while read -r run; do
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" --jq '.jobs[] | select(.status != "completed" or ((.runner_id // 0) == 0 and (.conclusion == "cancelled" or .conclusion == "failure"))) | .name'
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" --jq '.jobs[] | select((.status != "completed" and (env.PUSHED != "true" or (.runner_id // 0) == 0)) or ((.runner_id // 0) == 0 and (.conclusion == "cancelled" or .conclusion == "failure"))) | .name'
           done > "$RUNNER_TEMP/busy"
           # Each system by itself, so that one that got no machine is tried again without the other.
           for system in linux macos; do
