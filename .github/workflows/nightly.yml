@@ -1,0 +1,98 @@
+# Builds the newest commit of Holter, whose source is private, and publishes it as the nightly release.
+# These logs are public, so they only say which step went wrong: whatever a compiler or a test prints
+# can quote the source. Nothing but pushes here, the clock and a click start this, so no pull request
+# or fork gets near the secrets, which belong to the environment "nightly" of the main branch.
+name: Nightly
+on:
+  schedule: [{ cron: "7,22,37,52 * * * *" }]
+  workflow_dispatch:
+permissions: {}
+concurrency: { group: nightly, cancel-in-progress: false }
+defaults: { run: { shell: bash } }
+jobs:
+  look:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: nightly
+    timeout-minutes: 5
+    permissions: { contents: write }
+    outputs: { commit: "${{ steps.look.outputs.commit }}" }
+    steps:
+      - name: Look for a new commit
+        id: look
+        env:
+          SOURCE_KEY: ${{ secrets.SOURCE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          CLICKED: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          if [ -z "$SOURCE_KEY" ]; then echo "The builds aren't set up yet: run scripts/nightly_key.sh"; exit 0; fi
+          umask 077; mkdir -p ~/.ssh; printf '%s\n' "$SOURCE_KEY" > ~/.ssh/source
+          gh api meta --jq '.ssh_keys[] | "github.com " + .' > ~/.ssh/known_hosts
+          commit=$(GIT_SSH_COMMAND="ssh -i ~/.ssh/source" git ls-remote git@github.com:uepoch/holter.git refs/heads/main | cut -f1)
+          rm ~/.ssh/source
+          [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "Can't read the source"; exit 1; }
+          file=repos/$GITHUB_REPOSITORY/contents/last-commit
+          last=$(gh api "$file" --jq .content 2>/dev/null | base64 -d || true)
+          if [ "$commit" = "$last" ] && [ "$CLICKED" != true ]; then echo "Nothing new"; exit 0; fi
+          # Written before the build, so that one that fails isn't tried again and again.
+          if [ "$commit" != "$last" ]; then
+            sha=$(gh api "$file" --jq .sha 2>/dev/null | grep -xE '[0-9a-f]{40}' || true)
+            gh api -X PUT "$file" -f message="Build ${commit:0:7}" -f content="$(printf %s "$commit" | base64 -w0)" ${sha:+-f sha="$sha"} >/dev/null
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+  build:
+    needs: look
+    if: needs.look.outputs.commit != ''
+    strategy: { matrix: { runner: [ubuntu-24.04, macos-15] } }
+    runs-on: ${{ matrix.runner }}
+    environment: nightly
+    timeout-minutes: 45
+    env: { COMMIT: "${{ needs.look.outputs.commit }}" }
+    steps:
+      - name: Get the source
+        env:
+          SOURCE_KEY: ${{ secrets.SOURCE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077; mkdir -p ~/.ssh; printf '%s\n' "$SOURCE_KEY" > ~/.ssh/source
+          gh api meta --jq '.ssh_keys[] | "github.com " + .' > ~/.ssh/known_hosts
+          umask 022; git init -q holter; cd holter
+          GIT_SSH_COMMAND="ssh -i ~/.ssh/source" git fetch -q --depth 1 git@github.com:uepoch/holter.git "$COMMIT" 2>/dev/null
+          git checkout -q FETCH_HEAD
+          rm ~/.ssh/source
+      - name: Install the tools
+        run: holter/scripts/ci.sh tools > "$RUNNER_TEMP/log" 2>&1 || { echo "Installing the tools failed"; exit 1; }
+      - name: Test
+        if: runner.os == 'Linux'
+        run: holter/scripts/ci.sh test > "$RUNNER_TEMP/log" 2>&1 || { echo "A test failed. Run the tests on $COMMIT to see which"; exit 1; }
+      - name: Build
+        run: holter/scripts/ci.sh build > "$RUNNER_TEMP/log" 2>&1 || { echo "The build failed. Run ./build.sh on $COMMIT to see why"; exit 1; }
+      - name: Sign
+        env:
+          NIGHTLY_KEY: ${{ secrets.NIGHTLY_KEY }}
+          NIGHTLY_PASSPHRASE: ${{ secrets.NIGHTLY_PASSPHRASE }}
+        run: |
+          cd holter; umask 077; printf '%s\n' "$NIGHTLY_KEY" > "$RUNNER_TEMP/key"
+          printf '%s\n' "$NIGHTLY_PASSPHRASE" | scripts/sign_build.sh "$RUNNER_TEMP/key" > "$RUNNER_TEMP/log" 2>&1 || { echo "Signing failed. Is the public key of scripts/nightly_key.sh committed?"; exit 1; }
+          rm "$RUNNER_TEMP/key"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: { name: "${{ runner.os }}", path: holter/dist/published, retention-days: 1, if-no-files-found: error }
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: { contents: write }
+    env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: { path: new, merge-multiple: true }
+      - name: Publish
+        run: |
+          gh release view nightly >/dev/null 2>&1 || gh release create nightly --prerelease --title "Nightly builds" --notes "The newest commit of Holter, built automatically. Only machines whose settings say \`channel = \"nightly\"\` update to it."
+          # The lists come last, so that an app never hears of an archive that isn't there.
+          gh release upload nightly --clobber $(ls new/* | grep -v '\.signed$')
+          gh release upload nightly --clobber new/*.signed
+          # An app that has just read the list before still finds its archive.
+          for kind in macos.tar.gz linux.tar.gz .deb; do
+            gh release view nightly --json assets --jq '.assets | sort_by(.createdAt) | reverse | .[].name' | { grep -F -- "$kind" || true; } | tail -n +4 | while read -r old; do gh release delete-asset nightly "$old" --yes; done
+          done
