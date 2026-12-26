@@ -1,0 +1,45 @@
+# Tries the Homebrew cask on a fresh Mac whenever it changes: install, turn on the recorder, reinstall, uninstall.
+name: Cask
+on:
+  push: { branches: [main], paths: ["Casks/**", ".github/workflows/cask.yml"] }
+  workflow_dispatch:
+permissions: { contents: read }
+defaults: { run: { shell: bash } }
+jobs:
+  try:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env: { HOMEBREW_NO_ENV_HINTS: 1, RECORDER: /Library/Application Support/Holter/holter, CASK: uepoch/holter/holter }
+    steps:
+      - name: Install as the README says
+        run: |
+          brew update --quiet
+          brew tap uepoch/holter https://github.com/uepoch/holter-releases
+          brew install --cask "$CASK"
+          version=$(brew list --cask --versions holter | cut -d' ' -f2)
+          [ "$(/Applications/Holter.app/Contents/MacOS/holter --version)" = "holter $version" ]
+          codesign --verify --deep --strict /Applications/Holter.app
+      - name: Check its style
+        run: brew style "$CASK" && brew audit --cask --except=signing "$CASK"
+      - name: Turn on the recorder
+        run: |
+          sudo /Applications/Holter.app/Contents/MacOS/holter service install
+          sleep 5
+          [ "$(holter service status)" = on ]
+          sudo ls /var/lib/holter
+      - name: Reinstalling keeps the recorder
+        run: |
+          brew reinstall --cask "$CASK"
+          [ "$(holter service status)" = on ]
+      - name: Uninstalling removes the recorder and keeps the history
+        run: |
+          brew uninstall --cask holter
+          [ ! -e /Applications/Holter.app ] && [ ! -e "$RECORDER" ]
+          [ ! -e /Library/LaunchDaemons/io.github.uepoch.holter.plist ] && [ ! -e /Library/LaunchAgents/io.github.uepoch.holter.bar.plist ]
+          ! sudo launchctl print system/io.github.uepoch.holter >/dev/null 2>&1
+          [ -n "$(sudo ls /var/lib/holter)" ]
+      - name: With --zap, the history goes too
+        run: |
+          brew install --cask "$CASK"
+          brew uninstall --cask --zap holter
+          [ ! -e /var/lib/holter ]
