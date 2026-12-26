@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment: nightly
     timeout-minutes: 5
-    permissions: { contents: read }
+    permissions: { contents: read, actions: read }
     outputs:
       commit: ${{ steps.look.outputs.commit }}
       linux: ${{ steps.look.outputs.linux }}
@@ -33,9 +33,15 @@ jobs:
           rm ~/.ssh/source
           [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "Can't read the source"; exit 1; }
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          # Builds that are still going, or that GitHub dropped in the last three hours for lack of a machine.
+          # They aren't started again yet: every dropped one sends a mail.
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=30&created=>$(date -u -d '-3 hours' +%FT%TZ)" --jq '.workflow_runs[].id' | while read -r run; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" --jq '.jobs[] | select(.status != "completed" or ((.runner_id // 0) == 0 and (.conclusion == "cancelled" or .conclusion == "failure"))) | .name'
+          done > "$RUNNER_TEMP/busy"
           # Each system by itself, so that one that got no machine is tried again without the other.
           for system in linux macos; do
             last=$(gh api "repos/$GITHUB_REPOSITORY/contents/built/$system" --jq .content 2>/dev/null | base64 -d 2>/dev/null || true)
+            if [ "$CLICKED" != true ] && grep -qx "$system / build" "$RUNNER_TEMP/busy"; then echo "$system: already waiting for a machine or building, or dropped not long ago"; continue; fi
             if [ "$commit" != "$last" ] || [ "$CLICKED" = true ]; then echo "$system: to build"; echo "$system=yes" >> "$GITHUB_OUTPUT"; else echo "$system: nothing new"; fi
           done
   linux:
