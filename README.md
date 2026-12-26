@@ -7,7 +7,18 @@ Holter is a performance monitor that remembers what a Mac or Linux machine did. 
 
 ## Install
 
-**On a Mac** with Apple Silicon and macOS 15 or later, unpack `holter-…-macos.tar.gz` from the [newest release](https://github.com/uepoch/holter-releases/releases/latest) and drag Holter to Applications. The app isn't registered with Apple, so macOS blocks a downloaded copy the first time. Open it once, then allow it under *System Settings*, *Privacy & Security*, *Open Anyway*.
+**On a Mac** with Apple Silicon and macOS 15 or later, with [Homebrew](https://brew.sh):
+
+```sh
+brew tap uepoch/holter https://github.com/uepoch/holter-releases
+brew install --cask uepoch/holter/holter
+```
+
+Or unpack `holter-…-macos.tar.gz` from the [newest release](https://github.com/uepoch/holter-releases/releases/latest) and drag Holter to Applications.
+
+Holter isn't registered with Apple, so macOS blocks it the first time. Open it once, then allow it under *System Settings*, *Privacy & Security*, *Open Anyway*.
+
+`brew uninstall --cask holter` also turns off the recorder and keeps the history, which `--zap` deletes too.
 
 **On Ubuntu 24.04 or later** (x86-64):
 
