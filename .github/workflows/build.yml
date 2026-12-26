@@ -1,4 +1,5 @@
-# Builds and publishes one commit for one system. These logs are public, so they only say which step
+# Builds one commit for one system. A nightly is also signed and published; the files of a release are
+# only kept for whoever makes the release, who signs them elsewhere. These logs are public, so they only say which step
 # went wrong: whatever a compiler or a test prints can quote the source.
 name: Build
 on:
@@ -7,6 +8,7 @@ on:
       system: { type: string, required: true }
       runner: { type: string, required: true }
       commit: { type: string, required: true }
+      version: { type: string, default: "", description: "Of a release; empty for a nightly" }
 permissions: {}
 defaults: { run: { shell: bash } }
 jobs:
@@ -15,7 +17,7 @@ jobs:
     environment: nightly
     timeout-minutes: 45
     permissions: { contents: read }
-    env: { COMMIT: "${{ inputs.commit }}" }
+    env: { COMMIT: "${{ inputs.commit }}", VERSION: "${{ inputs.version }}" }
     outputs: { started: "${{ steps.start.outputs.started }}" }
     steps:
       - name: Start
@@ -38,8 +40,9 @@ jobs:
         if: inputs.system == 'linux'
         run: holter/scripts/ci.sh test > "$RUNNER_TEMP/log" 2>&1 || { echo "A test failed. Run the tests on $COMMIT to see which"; exit 1; }
       - name: Build
-        run: holter/scripts/ci.sh build > "$RUNNER_TEMP/log" 2>&1 || { echo "The build failed. Run ./build.sh on $COMMIT to see why"; exit 1; }
+        run: holter/scripts/ci.sh build $VERSION > "$RUNNER_TEMP/log" 2>&1 || { echo "The build failed. Run ./build.sh on $COMMIT to see why"; exit 1; }
       - name: Sign
+        if: inputs.version == ''
         env:
           NIGHTLY_KEY: ${{ secrets.NIGHTLY_KEY }}
           NIGHTLY_PASSPHRASE: ${{ secrets.NIGHTLY_PASSPHRASE }}
@@ -48,11 +51,15 @@ jobs:
           printf '%s\n' "$NIGHTLY_PASSPHRASE" | scripts/sign_build.sh "$RUNNER_TEMP/key" > "$RUNNER_TEMP/log" 2>&1 || { echo "Signing failed. Is the public key of scripts/nightly_key.sh committed?"; exit 1; }
           rm "$RUNNER_TEMP/key"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with: { name: "${{ inputs.system }}", path: holter/dist/published, retention-days: 1, if-no-files-found: error }
+        with:
+          name: ${{ inputs.system }}
+          path: ${{ inputs.version == '' && 'holter/dist/published' || 'holter/dist/linux.tar' }}
+          retention-days: ${{ inputs.version == '' && 1 || 14 }}
+          if-no-files-found: error
   publish:
     needs: build
     # Not if GitHub had no machine for the build. Then nothing is written down, and the clock tries it again.
-    if: always() && needs.build.outputs.started == 'yes'
+    if: always() && inputs.version == '' && needs.build.outputs.started == 'yes'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions: { contents: write }

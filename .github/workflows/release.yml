@@ -1,0 +1,28 @@
+# Builds the Linux files of a release. Nothing is signed or published here: the script that makes the
+# release fetches the files, and signs them with a key that GitHub doesn't have.
+name: Release
+run-name: Holter ${{ inputs.version }} for Linux, ${{ inputs.commit }}
+on:
+  workflow_dispatch:
+    inputs:
+      version: { type: string, required: true }
+      commit: { type: string, required: true }
+permissions: {}
+defaults: { run: { shell: bash } }
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env: { VERSION: "${{ inputs.version }}", COMMIT: "${{ inputs.commit }}" }
+    steps:
+      - name: Check what is asked for
+        run: |
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "A version looks like 0.2.0"; exit 1; }
+          [[ $COMMIT =~ ^[0-9a-f]{40}$ ]] || { echo "Give the whole name of the commit"; exit 1; }
+  linux:
+    needs: check
+    permissions: { contents: write }
+    uses: ./.github/workflows/build.yml
+    with: { system: linux, runner: ubuntu-24.04, commit: "${{ inputs.commit }}", version: "${{ inputs.version }}" }
+    secrets: inherit
