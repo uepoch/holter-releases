@@ -1,6 +1,6 @@
 cask "holter" do
-  version "0.5.0"
-  sha256 "284b9e909c8bb8602ec6d7a79bdd94602799424b8c482e7618218985f837720f"
+  version "0.6.0"
+  sha256 "5153d0b241d6b69deba1803d30c7772fc244735849c804e596475bd57ceba099"
 
   url "https://github.com/uepoch/holter-releases/releases/download/v#{version}/holter-#{version}-macos.tar.gz"
   name "Holter"
