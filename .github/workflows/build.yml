@@ -17,30 +17,35 @@ jobs:
     environment: nightly
     timeout-minutes: 45
     permissions: { contents: read }
-    env: { COMMIT: "${{ inputs.commit }}", VERSION: "${{ inputs.version }}" }
-    outputs: { started: "${{ steps.start.outputs.started }}" }
+    env: { VERSION: "${{ inputs.version }}" }
+    outputs: { started: "${{ steps.start.outputs.started }}", commit: "${{ steps.source.outputs.commit }}" }
     steps:
       - name: Start
         id: start
         run: echo "started=yes" >> "$GITHUB_OUTPUT"
       - name: Get the source
+        id: source
+        # A nightly may have waited long for its machine, and takes what is newest now: a push meanwhile
+        # started no build of its own.
         env:
+          WANTED: ${{ inputs.version == '' && 'refs/heads/main' || inputs.commit }}
           SOURCE_KEY: ${{ secrets.SOURCE_KEY }}
           GH_TOKEN: ${{ github.token }}
         run: |
           umask 077; mkdir -p ~/.ssh; printf '%s\n' "$SOURCE_KEY" > ~/.ssh/source
           gh api meta --jq '.ssh_keys[] | "github.com " + .' > ~/.ssh/known_hosts
           umask 022; git init -q holter; cd holter
-          GIT_SSH_COMMAND="ssh -i ~/.ssh/source" git fetch -q --depth 1 git@github.com:uepoch/holter.git "$COMMIT" 2>/dev/null
+          GIT_SSH_COMMAND="ssh -i ~/.ssh/source" git fetch -q --depth 1 git@github.com:uepoch/holter.git "$WANTED" 2>/dev/null
           git checkout -q FETCH_HEAD
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           rm ~/.ssh/source
       - name: Install the tools
         run: holter/scripts/ci.sh tools > "$RUNNER_TEMP/log" 2>&1 || { echo "Installing the tools failed"; exit 1; }
       - name: Test
         if: inputs.system == 'linux'
-        run: holter/scripts/ci.sh test > "$RUNNER_TEMP/log" 2>&1 || { echo "A test failed. Run the tests on $COMMIT to see which"; exit 1; }
+        run: holter/scripts/ci.sh test > "$RUNNER_TEMP/log" 2>&1 || { echo "A test failed. Run the tests on $(git -C holter rev-parse HEAD) to see which"; exit 1; }
       - name: Build
-        run: holter/scripts/ci.sh build $VERSION > "$RUNNER_TEMP/log" 2>&1 || { echo "The build failed. Run ./build.sh on $COMMIT to see why"; exit 1; }
+        run: holter/scripts/ci.sh build $VERSION > "$RUNNER_TEMP/log" 2>&1 || { echo "The build failed. Run ./build.sh on $(git -C holter rev-parse HEAD) to see why"; exit 1; }
       - name: Sign
         if: inputs.version == ''
         env:
@@ -63,7 +68,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions: { contents: write }
-    env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", SYSTEM: "${{ inputs.system }}", COMMIT: "${{ inputs.commit }}" }
+    env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", SYSTEM: "${{ inputs.system }}", COMMIT: "${{ needs.build.outputs.commit || inputs.commit }}" }
     steps:
       - name: Remember the commit
         # Also after a failure, so that a commit that can't be built isn't tried again and again.
