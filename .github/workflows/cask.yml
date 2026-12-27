@@ -1,4 +1,4 @@
-# Tries the Homebrew cask on a fresh Mac whenever it changes: install, turn on the recorder, reinstall, uninstall.
+# Tries the Homebrew cask on a fresh Mac whenever it changes: install, turn on the recorder, upgrade, uninstall.
 name: Cask
 on:
   push: { branches: [main], paths: ["Casks/**", ".github/workflows/cask.yml"] }
@@ -38,8 +38,23 @@ jobs:
           [ ! -e /Library/LaunchDaemons/io.github.uepoch.holter.plist ] && [ ! -e /Library/LaunchAgents/io.github.uepoch.holter.bar.plist ]
           ! sudo launchctl print system/io.github.uepoch.holter >/dev/null 2>&1
           [ -n "$(sudo ls /var/lib/holter)" ]
+      - name: Upgrading from the cask before keeps the recorder
+        run: |
+          tap=$(brew --repo uepoch/holter)
+          before=$(git -C "$tap" log --format=%H -2 -- Casks/holter.rb | tail -1)
+          git -C "$tap" show "$before:Casks/holter.rb" > "$RUNNER_TEMP/before.rb"
+          cp "$RUNNER_TEMP/before.rb" "$tap/Casks/holter.rb"
+          brew install --cask "$CASK"
+          sudo /Applications/Holter.app/Contents/MacOS/holter service install
+          git -C "$tap" checkout -q -- Casks/holter.rb
+          HOMEBREW_NO_AUTO_UPDATE=1 brew upgrade --cask "$CASK"
+          version=$(sed -n 's/^  version "\(.*\)"$/\1/p' "$tap/Casks/holter.rb")
+          [ "$(/Applications/Holter.app/Contents/MacOS/holter --version)" = "holter $version" ]
+          # The new app updates it when it opens; until then the old one goes on.
+          status=$(holter service status); echo "$status"
+          [[ $status == on* ]]
+          sudo launchctl print system/io.github.uepoch.holter | grep -q "state = running"
       - name: With --zap, the history goes too
         run: |
-          brew install --cask "$CASK"
           brew uninstall --cask --zap holter
           [ ! -e /var/lib/holter ]
