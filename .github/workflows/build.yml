@@ -94,6 +94,7 @@ jobs:
           gh release upload nightly --clobber $(ls new/* | grep -v '\.signed$')
           gh release upload nightly --clobber new/*.signed
           # An app that has just read the list before still finds its archive.
-          for kind in "$SYSTEM.tar.gz" $([ "$SYSTEM" != linux ] || echo .deb); do
+          # The files for servers count by themselves for each kind of server.
+          for kind in "$SYSTEM.tar.gz" $([ "$SYSTEM" != linux ] || echo .deb) $(cd new; ls | sed -n 's/^holter-recorder-[0-9.]*\(-.*\)$/\1/p'); do
             gh release view nightly --json assets --jq '.assets | sort_by(.createdAt) | reverse | .[].name' | { grep -F -- "$kind" || true; } | tail -n +4 | while read -r old; do gh release delete-asset nightly "$old" --yes; done
           done
